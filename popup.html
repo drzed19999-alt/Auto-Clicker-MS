@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="stylesheet" href="popup.css">
+  <title>OUTLAWS</title>
+</head>
+<body>
+  <header class="brand">
+    <div class="badge">$</div>
+    <div class="brand-text">
+      <h1>OUTLAWS</h1>
+      <span class="sub">Auto-Clicker</span>
+    </div>
+    <label class="switch" title="Enable / disable schedule">
+      <input type="checkbox" id="enabled">
+      <span class="slider"></span>
+    </label>
+  </header>
+
+  <section class="card">
+    <div class="row">
+      <span class="label">When to run</span>
+    </div>
+    <div class="seg">
+      <button class="seg-btn active" data-mode="interval" id="modeInterval">Every N min</button>
+      <button class="seg-btn" data-mode="times" id="modeTimes">At set times</button>
+    </div>
+
+    <div id="paneInterval" class="pane">
+      <div class="row between">
+        <span class="muted">Run every</span>
+        <div class="stepper">
+          <button id="minusMin">–</button>
+          <input type="number" id="intervalMin" min="1" max="1440" value="30">
+          <button id="plusMin">+</button>
+          <span class="unit">min</span>
+        </div>
+      </div>
+      <div class="chips">
+        <button class="chip" data-min="15">15</button>
+        <button class="chip" data-min="30">30</button>
+        <button class="chip" data-min="60">60</button>
+        <button class="chip" data-min="120">120</button>
+      </div>
+    </div>
+
+    <div id="paneTimes" class="pane hidden">
+      <div class="row between">
+        <span class="muted">Daily at</span>
+        <div class="addtime">
+          <input type="time" id="timeInput" value="09:00">
+          <button id="addTime" class="mini">Add</button>
+        </div>
+      </div>
+      <div id="timeList" class="timelist"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="row"><span class="label">Items to click (in order)</span></div>
+    <div id="targetList" class="targets"></div>
+    <div class="addtime">
+      <input type="text" id="targetInput" placeholder="e.g. Inbox" maxlength="60">
+      <button id="addTarget" class="mini">Add</button>
+    </div>
+    <p class="hint">Names as shown in Outlook. The three default folders also work in other languages.</p>
+  </section>
+
+  <div class="actions">
+    <button id="runNow" class="btn ghost">Run now</button>
+    <button id="save" class="btn gold">Save schedule</button>
+  </div>
+
+  <footer class="status">
+    <span id="status">Idle.</span>
+    <span id="lastRun" class="muted"></span>
+  </footer>
+
+  <script src="popup.js"></script>
+</body>
+</html>

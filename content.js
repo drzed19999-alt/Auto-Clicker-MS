@@ -8,7 +8,7 @@
   const previous = globalThis.__outlawsClicker;
   if (previous) { try { previous.dispose(); } catch (e) {} }
 
-  const IDLE_MS = 60 * 1000;            // no input for this long = not in use
+  const IDLE_MS = 20 * 1000;            // no input for this long = not in use
   const TYPING_IDLE_MS = 5 * 60 * 1000; // longer grace while a text box is focused
 
   // ---- Names ------------------------------------------------------------

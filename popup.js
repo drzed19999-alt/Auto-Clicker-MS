@@ -1,9 +1,10 @@
 // OUTLAWS Auto-Clicker — popup logic
-// `state` is what the panel shows. It only becomes the live schedule on
-// "Save schedule" or when the top switch is turned on.
+// Two views: setup while stopped, and a live "Running" view while the loop is on.
+// Edits are kept as they are made; Start turns what is on screen into the schedule.
 
 const $ = (id) => document.getElementById(id);
-let state = null;
+let state = null;                          // settings shown in the panel
+let live = { nextAt: null, running: false }; // what the background worker is doing
 
 function send(msg) {
   return new Promise((resolve) => chrome.runtime.sendMessage(msg, (res) => {
@@ -13,15 +14,28 @@ function send(msg) {
 }
 
 function setStatus(text) { $("status").textContent = text; }
-function markEdited() { setStatus("Not saved yet — press Save schedule."); }
 
-function fmtTime(ts) {
-  if (!ts) return "";
-  const d = new Date(ts);
-  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  const today = d.toDateString() === new Date().toDateString();
-  return "Last run: " + (today ? "" : d.toLocaleDateString() + " ") + time;
+// ---- Formatting ---------------------------------------------------------
+
+function clock(ts) {
+  return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
+
+function sameDay(a, b) { return new Date(a).toDateString() === new Date(b).toDateString(); }
+
+function fmtLastRun(ts) {
+  if (!ts) return "";
+  return "Last run: " + (sameDay(ts, Date.now()) ? "" : new Date(ts).toLocaleDateString() + " ") + clock(ts);
+}
+
+function fmtCountdown(ms) {
+  const s = Math.ceil(ms / 1000);
+  if (s < 3600) return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  const min = Math.ceil(s / 60);
+  return `${Math.floor(min / 60)} h ${min % 60} min`;
+}
+
+// ---- Setup view ---------------------------------------------------------
 
 function renderMode() {
   const interval = state.mode === "interval";
@@ -37,84 +51,148 @@ function renderChips() {
   });
 }
 
-// One removable pill per entry. Text is set as text, so any folder name displays as typed.
-function renderPills(box, list, fill) {
-  box.textContent = "";
-  list.forEach((value, i) => {
-    const pill = document.createElement("div");
-    pill.className = "pill";
-    fill(pill, value, i);
-    const x = document.createElement("span");
-    x.className = "x";
-    x.textContent = "✕";
-    x.title = "Remove";
-    x.addEventListener("click", () => {
-      list.splice(i, 1);
-      renderPills(box, list, fill);
-      markEdited();
-    });
-    pill.appendChild(x);
-    box.appendChild(pill);
-  });
-}
-
 function bold(text) {
   const b = document.createElement("b");
   b.textContent = text;
   return b;
 }
 
-function renderTimes() {
-  renderPills($("timeList"), state.times, (pill, t) => pill.append(bold(t)));
+function makePill(...parts) {
+  const pill = document.createElement("div");
+  pill.className = "pill";
+  pill.append(...parts);
+  return pill;
 }
 
-function renderTargets() {
-  renderPills($("targetList"), state.targets, (pill, t, i) => pill.append(bold(`${i + 1}.`), ` ${t} `));
+// One removable pill per entry. Text is set as text, so any folder name displays as typed.
+function renderPills(box, list, parts) {
+  box.textContent = "";
+  list.forEach((value, i) => {
+    const x = document.createElement("span");
+    x.className = "x";
+    x.textContent = "✕";
+    x.title = "Remove";
+    x.addEventListener("click", () => {
+      list.splice(i, 1);
+      renderPills(box, list, parts);
+      edited();
+    });
+    box.appendChild(makePill(...parts(value, i), x));
+  });
 }
 
-function renderAll() {
-  $("enabled").checked = !!state.enabled;
-  $("intervalMin").value = state.intervalMin;
-  renderMode();
-  renderChips();
-  renderTimes();
-  renderTargets();
-  setStatus(state.lastStatus || (state.enabled ? "Scheduled." : "Idle."));
-  $("lastRun").textContent = fmtTime(state.lastRun);
-}
+function renderTimes() { renderPills($("timeList"), state.times, (t) => [bold(t)]); }
+function renderTargets() { renderPills($("targetList"), state.targets, (t, i) => [bold(`${i + 1}.`), ` ${t} `]); }
 
 function collect() {
   return {
-    enabled: $("enabled").checked,
     mode: state.mode,
     intervalMin: Number($("intervalMin").value),
     times: state.times,
-    targets: state.targets
+    targets: state.targets,
+    waitWhenBusy: $("waitWhenBusy").checked
   };
 }
 
-async function save() {
-  const r = await send({ type: "OUTLAWS_SAVE", settings: collect() });
-  if (!r.ok) {
-    setStatus("Not saved. " + r.error);
-    return false;
+async function edited() {
+  const r = await send({ type: "OUTLAWS_DRAFT", settings: collect() });
+  setStatus(r.ok ? "Press Start to run." : r.error);
+}
+
+// ---- Running view -------------------------------------------------------
+
+function renderPlan() {
+  $("runPlan").textContent = state.mode === "interval"
+    ? `Every ${state.intervalMin} min`
+    : `Daily at ${state.times.join(", ")}`;
+  $("runTargets").replaceChildren(
+    ...state.targets.map((t, i) => makePill(bold(`${i + 1}.`), ` ${t}`)));
+}
+
+function renderCountdown() {
+  if (!state || !state.enabled) return;
+  const left = live.nextAt ? live.nextAt - Date.now() : null;
+  const counting = !live.running && left !== null && left > 0;
+  $("countdown").textContent = live.running ? "Checking now…" : counting ? fmtCountdown(left) : "Any moment…";
+  $("countdown").classList.toggle("small", !counting);
+  $("nextAt").textContent = !counting ? "\u00a0"
+    : (sameDay(live.nextAt, Date.now()) ? "at " : "tomorrow at ") + clock(live.nextAt);
+}
+
+// ---- Both views ---------------------------------------------------------
+
+function renderLast() {
+  setStatus(state.lastStatus || (state.enabled ? "Waiting for the first check." : "Press Start to run."));
+  $("lastRun").textContent = fmtLastRun(state.lastRun);
+}
+
+function renderAll() {
+  const on = !!state.enabled;
+  $("enabled").checked = on;
+  $("runView").hidden = !on;
+  $("setupView").hidden = on;
+  $("startStop").textContent = on ? "Stop" : "Start";
+  $("startStop").className = on ? "btn stop" : "btn gold";
+  if (on) {
+    renderPlan();
+    renderCountdown();
+  } else {
+    $("intervalMin").value = state.intervalMin;
+    $("waitWhenBusy").checked = state.waitWhenBusy;
+    renderMode();
+    renderChips();
+    renderTimes();
+    renderTargets();
   }
-  state = r.settings;
-  renderAll();
-  setStatus(!state.enabled
-    ? "Saved — schedule is off."
-    : state.mode === "interval"
-      ? `Saved — running every ${state.intervalMin} min.`
-      : `Saved — running at ${state.times.join(", ")}.`);
-  return true;
+  renderLast();
+}
+
+async function refresh() {
+  const r = await send({ type: "OUTLAWS_GET" });
+  if (!r.ok) { setStatus(r.error); return; }
+  live = { nextAt: r.nextAt, running: r.running };
+  // Redraw only what changed, so typing in the setup view is never disturbed.
+  if (!state || r.settings.enabled !== state.enabled) {
+    state = r.settings;
+    renderAll();
+  } else if (r.settings.lastRun !== state.lastRun) {
+    state.lastRun = r.settings.lastRun;
+    state.lastStatus = r.settings.lastStatus;
+    renderLast();
+  }
+  renderCountdown();
+}
+
+async function start() {
+  const r = await send({ type: "OUTLAWS_START", settings: collect() });
+  await refresh();
+  if (!r.ok) {
+    renderAll();
+    setStatus("Not started. " + r.error);
+  }
+}
+
+async function stop() {
+  const r = await send({ type: "OUTLAWS_STOP" });
+  await refresh();
+  setStatus(r.ok ? "Stopped." : r.error);
+}
+
+async function toggle(on) {
+  $("startStop").disabled = $("enabled").disabled = true;
+  await (on ? start() : stop());
+  $("startStop").disabled = $("enabled").disabled = false;
 }
 
 // ---- events ----
+$("startStop").addEventListener("click", () => toggle(!state.enabled));
+$("enabled").addEventListener("change", () => toggle($("enabled").checked));
+
 function setMode(mode) {
   if (state.mode === mode) return;
   state.mode = mode;
   renderMode();
-  markEdited();
+  edited();
 }
 $("modeInterval").addEventListener("click", () => setMode("interval"));
 $("modeTimes").addEventListener("click", () => setMode("times"));
@@ -123,18 +201,22 @@ function setMinutes(n) {
   state.intervalMin = Math.max(1, Math.min(1440, n));
   $("intervalMin").value = state.intervalMin;
   renderChips();
-  markEdited();
+  edited();
 }
 $("minusMin").addEventListener("click", () => setMinutes(Number($("intervalMin").value) - 5));
 $("plusMin").addEventListener("click", () => setMinutes(Number($("intervalMin").value) + 5));
 $("intervalMin").addEventListener("input", () => {
   state.intervalMin = Number($("intervalMin").value);
   renderChips();
-  markEdited();
+  edited();
 });
 document.querySelectorAll(".chip").forEach((c) =>
   c.addEventListener("click", () => setMinutes(Number(c.dataset.min)))
 );
+$("waitWhenBusy").addEventListener("change", () => {
+  state.waitWhenBusy = $("waitWhenBusy").checked;
+  edited();
+});
 
 $("addTime").addEventListener("click", () => {
   const v = $("timeInput").value;
@@ -142,7 +224,7 @@ $("addTime").addEventListener("click", () => {
     state.times.push(v);
     state.times.sort();
     renderTimes();
-    markEdited();
+    edited();
   }
 });
 $("addTarget").addEventListener("click", () => {
@@ -151,40 +233,20 @@ $("addTarget").addEventListener("click", () => {
     state.targets.push(v);
     $("targetInput").value = "";
     renderTargets();
-    markEdited();
+    edited();
   }
 });
 $("targetInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("addTarget").click(); });
 
-// Turning the switch on saves what the panel shows, so that is what runs.
-// Turning it off only stops the schedule and leaves any edits on screen.
-$("enabled").addEventListener("change", async () => {
-  if ($("enabled").checked) {
-    if (!(await save())) $("enabled").checked = false;
-    return;
-  }
-  const r = await send({ type: "OUTLAWS_DISABLE" });
-  if (r.ok) state.enabled = false;
-  else $("enabled").checked = true;
-  setStatus(r.ok ? "Schedule is off." : r.error);
-});
-
-$("save").addEventListener("click", save);
-
-// Runs the folders shown in the panel, saved or not, and keeps the edits.
+// One check right away, with the folders on screen. The schedule isn't affected.
 $("runNow").addEventListener("click", async () => {
   $("runNow").disabled = true;
-  setStatus("Running…");
+  setStatus("Checking now…");
   const r = await send({ type: "OUTLAWS_RUN_NOW", targets: state.targets });
+  await refresh();
   setStatus(r.status || r.error);
-  const latest = await send({ type: "OUTLAWS_GET" });
-  if (latest.ok) $("lastRun").textContent = fmtTime(latest.settings.lastRun);
   $("runNow").disabled = false;
 });
 
-(async function load() {
-  const r = await send({ type: "OUTLAWS_GET" });
-  if (!r.ok) { setStatus(r.error); return; }
-  state = r.settings;
-  renderAll();
-})();
+refresh();
+setInterval(refresh, 1000);

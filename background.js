@@ -24,6 +24,7 @@ const DEFAULTS = {
   intervalMin: 30,           // default: every 30 minutes
   times: ["09:00", "13:00", "17:00"], // used when mode === "times"
   targets: ["Inbox", "Sent Items", "Drafts"],
+  waitWhenBusy: true,        // hold back while the user is working in Outlook
   stepDelayMs: 900,          // pause between clicks
   lastRun: null,
   lastStatus: ""
@@ -63,7 +64,8 @@ function cleanSettings(s) {
     mode: s.mode === "times" ? "times" : "interval",
     intervalMin: Math.max(1, Math.min(1440, Math.round(Number(s.intervalMin)) || 30)),
     times: [...new Set(times)].sort(),
-    targets: cleanTargets(s.targets)
+    targets: cleanTargets(s.targets),
+    waitWhenBusy: s.waitWhenBusy !== false
   };
 }
 
@@ -98,6 +100,14 @@ async function rebuildAlarms() {
     }
   }
   await updateBadge(active);
+}
+
+// When the next check is due, or null if nothing is scheduled.
+async function nextRunAt() {
+  const due = (await chrome.alarms.getAll())
+    .filter((a) => a.name.startsWith("outlaws-"))
+    .map((a) => a.scheduledTime);
+  return due.length ? Math.min(...due) : null;
 }
 
 async function updateBadge(on) {
@@ -162,7 +172,7 @@ async function runInTab(tab, targets, s, manual) {
       } catch (e) {
         if (!wake || Date.now() >= giveUpAt) throw e;
       }
-      if (state && state.busy && !manual) { out.busy = true; return out; }
+      if (state && state.busy && !manual && s.waitWhenBusy) { out.busy = true; return out; }
       if ((state && state.ready) || Date.now() >= giveUpAt) break;
       if (!wake) await sleep(500);
     }
@@ -171,6 +181,7 @@ async function runInTab(tab, targets, s, manual) {
     }
 
     for (const target of targets) {
+      if (stopRequested) throw new TabProblem("Stopped.");
       const r = await step(tab.id, "click", { target });
       (r.found ? out.clicked : out.missed).push(target);
       if (r.found) await sleep(Math.max(200, s.stepDelayMs || 900));
@@ -185,20 +196,22 @@ async function runInTab(tab, targets, s, manual) {
 
 // ---- A run --------------------------------------------------------------
 
-function describe(best, targets, reason) {
+function describe(best) {
   const parts = [];
-  if (best.clicked.length) parts.push(`Clicked ${best.clicked.join(", ")} (${reason}).`);
+  if (best.clicked.length) parts.push(`Clicked ${best.clicked.join(", ")}.`);
   if (best.missed.length) parts.push(`Not found: ${best.missed.join(", ")}.`);
   if (best.problem) parts.push(best.problem);
   return parts.join(" ") || "Nothing clicked.";
 }
 
 let running = false;
+let stopRequested = false; // Stop was pressed while a run was under way
 
 // opts: { manual, targets, retry }
-async function runNow(reason, opts = {}) {
+async function runNow(opts = {}) {
   if (running) return { ok: false, status: "A run is already in progress." };
   running = true;
+  stopRequested = false;
   try {
     const s = await getSettings();
     const targets = cleanTargets(opts.targets || s.targets);
@@ -218,7 +231,7 @@ async function runNow(reason, opts = {}) {
       if (!best.clicked.length && results.some((r) => r.busy)) {
         status = await postpone(opts.retry || 0);
       } else {
-        status = describe(best, targets, reason);
+        status = describe(best);
       }
     }
     await setSettings({ lastRun: Date.now(), lastStatus: status });
@@ -231,6 +244,11 @@ async function runNow(reason, opts = {}) {
 }
 
 async function postpone(retriesSoFar) {
+  if (stopRequested) return "Stopped.";
+  const next = await nextRunAt();
+  if (next && next <= Date.now() + RETRY_MIN * 60000) {
+    return "You're using Outlook — waiting for the next check.";
+  }
   if (retriesSoFar >= MAX_RETRIES) return "Skipped — you were using Outlook.";
   await chrome.alarms.create(ALARM_PREFIX_RETRY + (retriesSoFar + 1), { delayInMinutes: RETRY_MIN });
   return `You're using Outlook — trying again in ${RETRY_MIN} min.`;
@@ -245,20 +263,21 @@ async function clearRetries() {
 // ---- Events -------------------------------------------------------------
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
+  const s = await getSettings();
+  if (!s.enabled) return;
   // Daily alarms fire once. Set tomorrow's first, so a stuck run can't lose it.
   if (alarm.name.startsWith(ALARM_PREFIX_TIME)) {
     const t = alarm.name.slice(ALARM_PREFIX_TIME.length);
-    const s = await getSettings();
-    if (!s.enabled || s.mode !== "times" || !s.times.includes(t)) return;
+    if (s.mode !== "times" || !s.times.includes(t)) return;
     await chrome.alarms.create(alarm.name, { when: nextOccurrenceOf(t) });
   }
   if (alarm.name.startsWith(ALARM_PREFIX_RETRY)) {
     const retry = Number(alarm.name.slice(ALARM_PREFIX_RETRY.length)) || 1;
-    await runNow("after waiting", { retry });
+    await runNow({ retry });
     return;
   }
   await clearRetries(); // this run replaces any that was waiting
-  await runNow(alarm.name === ALARM_INTERVAL ? "interval" : "scheduled time");
+  await runNow();
 });
 
 chrome.runtime.onInstalled.addListener(async () => {
@@ -272,11 +291,26 @@ chrome.runtime.onStartup.addListener(rebuildAlarms);
 
 async function handle(msg) {
   switch (msg && msg.type) {
-    case "OUTLAWS_GET":
-      return { ok: true, settings: await getSettings() };
+    case "OUTLAWS_GET": {
+      const settings = await getSettings();
+      let nextAt = settings.enabled ? await nextRunAt() : null;
+      if (settings.enabled && !nextAt && !running) {
+        await rebuildAlarms(); // the browser lost our alarms — put them back
+        nextAt = await nextRunAt();
+      }
+      return { ok: true, settings, nextAt, running };
+    }
 
-    case "OUTLAWS_SAVE": {
-      const next = cleanSettings(msg.settings || {});
+    // Edits made while stopped are kept as they are made, even if incomplete.
+    case "OUTLAWS_DRAFT": {
+      if ((await getSettings()).enabled) return { ok: false, error: "Stop the schedule first." };
+      const { enabled, ...draft } = cleanSettings(msg.settings || {});
+      await setSettings(draft);
+      return { ok: true };
+    }
+
+    case "OUTLAWS_START": {
+      const next = cleanSettings({ ...msg.settings, enabled: true });
       const problem = scheduleProblem(next);
       if (problem) return { ok: false, error: problem };
       await setSettings(next);
@@ -284,14 +318,15 @@ async function handle(msg) {
       return { ok: true, settings: await getSettings() };
     }
 
-    case "OUTLAWS_DISABLE":
+    case "OUTLAWS_STOP":
+      stopRequested = true;
       await setSettings({ enabled: false });
       await rebuildAlarms();
       return { ok: true };
 
     case "OUTLAWS_RUN_NOW":
       await clearRetries();
-      return runNow("manual", { manual: true, targets: msg.targets });
+      return runNow({ manual: true, targets: msg.targets });
 
     default:
       return { ok: false, error: "Unknown request." };

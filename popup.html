@@ -13,12 +13,26 @@
       <h1>OUTLAWS</h1>
       <span class="sub">Auto-Clicker</span>
     </div>
-    <label class="switch" title="Enable / disable schedule">
+    <label class="switch" title="Start / stop">
       <input type="checkbox" id="enabled">
       <span class="slider"></span>
     </label>
   </header>
 
+  <!-- Shown while the loop is running -->
+  <section id="runView" class="card run" hidden>
+    <div class="run-state"><span class="dot"></span>Running</div>
+    <div id="runPlan" class="muted"></div>
+    <div class="next">
+      <span class="label">Next check</span>
+      <div id="countdown" class="count">–</div>
+      <div id="nextAt" class="muted"></div>
+    </div>
+    <div id="runTargets" class="targets"></div>
+  </section>
+
+  <!-- Shown while stopped -->
+  <div id="setupView">
   <section class="card">
     <div class="row">
       <span class="label">When to run</span>
@@ -56,6 +70,11 @@
       </div>
       <div id="timeList" class="timelist"></div>
     </div>
+
+    <label class="check">
+      <input type="checkbox" id="waitWhenBusy">
+      <span>Wait while I'm using Outlook</span>
+    </label>
   </section>
 
   <section class="card">
@@ -67,10 +86,11 @@
     </div>
     <p class="hint">Names as shown in Outlook. The three default folders also work in other languages.</p>
   </section>
+  </div>
 
   <div class="actions">
     <button id="runNow" class="btn ghost">Run now</button>
-    <button id="save" class="btn gold">Save schedule</button>
+    <button id="startStop" class="btn gold">Start</button>
   </div>
 
   <footer class="status">

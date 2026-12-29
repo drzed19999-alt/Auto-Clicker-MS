@@ -26,6 +26,9 @@ const DEFAULTS = {
   targets: ["Inbox", "Sent Items", "Drafts"],
   waitWhenBusy: true,        // hold back while the user is working in Outlook
   stepDelayMs: 900,          // pause between clicks
+  startedAt: null,           // when Start was last pressed
+  checksDone: 0,             // since then: checks that clicked something ...
+  checksSkipped: 0,          // ... and checks that couldn't
   lastRun: null,
   lastStatus: ""
 };
@@ -40,10 +43,12 @@ async function getSettings() {
 }
 
 // Writes go one at a time, so a run finishing can't overwrite a save in progress.
+// `patch` is an object, or a function that gets the current settings and returns one.
 let writeQueue = Promise.resolve();
 function setSettings(patch) {
   const write = writeQueue.then(async () => {
-    const next = Object.assign(await getSettings(), patch);
+    const cur = await getSettings();
+    const next = Object.assign(cur, typeof patch === "function" ? patch(cur) : patch);
     await chrome.storage.local.set({ settings: next });
     return next;
   });
@@ -216,6 +221,8 @@ async function runNow(opts = {}) {
     const s = await getSettings();
     const targets = cleanTargets(opts.targets || s.targets);
     let ok = false;
+    let clicked = false;
+    let postponed = false;
     let status;
 
     const tabs = await chrome.tabs.query({ url: OUTLOOK_URLS });
@@ -228,13 +235,20 @@ async function runNow(opts = {}) {
       for (const tab of tabs) results.push(await runInTab(tab, targets, s, !!opts.manual));
       const best = results.reduce((a, b) => (b.clicked.length > a.clicked.length ? b : a));
       ok = best.clicked.length === targets.length;
-      if (!best.clicked.length && results.some((r) => r.busy)) {
-        status = await postpone(opts.retry || 0);
+      clicked = best.clicked.length > 0;
+      if (!clicked && results.some((r) => r.busy)) {
+        ({ status, postponed } = await postpone(opts.retry || 0));
       } else {
         status = describe(best);
       }
     }
-    await setSettings({ lastRun: Date.now(), lastStatus: status });
+    await setSettings((cur) => ({
+      lastRun: Date.now(),
+      lastStatus: status,
+      // Count only while the loop is on. A postponed check is counted when it's settled.
+      checksDone: cur.checksDone + (cur.enabled && clicked ? 1 : 0),
+      checksSkipped: cur.checksSkipped + (cur.enabled && !clicked && !postponed ? 1 : 0)
+    }));
     return { ok, status };
   } catch (e) {
     return { ok: false, status: "Something went wrong: " + (e && e.message ? e.message : e) };
@@ -244,14 +258,14 @@ async function runNow(opts = {}) {
 }
 
 async function postpone(retriesSoFar) {
-  if (stopRequested) return "Stopped.";
+  if (stopRequested) return { status: "Stopped.", postponed: false };
   const next = await nextRunAt();
   if (next && next <= Date.now() + RETRY_MIN * 60000) {
-    return "You're using Outlook — waiting for the next check.";
+    return { status: "You're using Outlook — waiting for the next check.", postponed: false };
   }
-  if (retriesSoFar >= MAX_RETRIES) return "Skipped — you were using Outlook.";
+  if (retriesSoFar >= MAX_RETRIES) return { status: "Skipped — you were using Outlook.", postponed: false };
   await chrome.alarms.create(ALARM_PREFIX_RETRY + (retriesSoFar + 1), { delayInMinutes: RETRY_MIN });
-  return `You're using Outlook — trying again in ${RETRY_MIN} min.`;
+  return { status: `You're using Outlook — trying again in ${RETRY_MIN} min.`, postponed: true };
 }
 
 async function clearRetries() {
@@ -313,7 +327,7 @@ async function handle(msg) {
       const next = cleanSettings({ ...msg.settings, enabled: true });
       const problem = scheduleProblem(next);
       if (problem) return { ok: false, error: problem };
-      await setSettings(next);
+      await setSettings({ ...next, startedAt: Date.now(), checksDone: 0, checksSkipped: 0 });
       await rebuildAlarms();
       return { ok: true, settings: await getSettings() };
     }

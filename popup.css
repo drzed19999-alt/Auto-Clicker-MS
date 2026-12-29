@@ -115,6 +115,12 @@ body{
   font-variant-numeric:tabular-nums;color:var(--text)
 }
 .count.small{font-size:22px;line-height:1.75}
+.tally{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  margin-top:8px;padding:10px 14px;border-radius:10px;text-align:left;
+  background:var(--panel2);border:1px solid var(--line)
+}
+.tally-num{font-size:26px;font-weight:800;font-variant-numeric:tabular-nums;color:var(--gold)}
 .run .targets{justify-content:center}
 
 .actions{display:flex;gap:8px;margin:4px 10px 10px}

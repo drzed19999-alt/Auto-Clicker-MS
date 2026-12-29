@@ -23,10 +23,12 @@ function clock(ts) {
 
 function sameDay(a, b) { return new Date(a).toDateString() === new Date(b).toDateString(); }
 
-function fmtLastRun(ts) {
-  if (!ts) return "";
-  return "Last run: " + (sameDay(ts, Date.now()) ? "" : new Date(ts).toLocaleDateString() + " ") + clock(ts);
+// Clock time, with the date in front when it wasn't today.
+function moment(ts) {
+  return (sameDay(ts, Date.now()) ? "" : new Date(ts).toLocaleDateString() + " ") + clock(ts);
 }
+
+function fmtLastRun(ts) { return ts ? "Last run: " + moment(ts) : ""; }
 
 function fmtCountdown(ms) {
   const s = Math.ceil(ms / 1000);
@@ -119,11 +121,20 @@ function renderCountdown() {
     : (sameDay(live.nextAt, Date.now()) ? "at " : "tomorrow at ") + clock(live.nextAt);
 }
 
+function renderTally() {
+  $("checksDone").textContent = state.checksDone;
+  $("tallyNote").textContent = [
+    state.startedAt ? "since " + moment(state.startedAt) : "",
+    state.checksSkipped ? `${state.checksSkipped} skipped` : ""
+  ].filter(Boolean).join(" · ");
+}
+
 // ---- Both views ---------------------------------------------------------
 
 function renderLast() {
   setStatus(state.lastStatus || (state.enabled ? "Waiting for the first check." : "Press Start to run."));
   $("lastRun").textContent = fmtLastRun(state.lastRun);
+  renderTally();
 }
 
 function renderAll() {
@@ -156,8 +167,7 @@ async function refresh() {
     state = r.settings;
     renderAll();
   } else if (r.settings.lastRun !== state.lastRun) {
-    state.lastRun = r.settings.lastRun;
-    state.lastStatus = r.settings.lastStatus;
+    for (const key of ["lastRun", "lastStatus", "checksDone", "checksSkipped"]) state[key] = r.settings[key];
     renderLast();
   }
   renderCountdown();
@@ -175,7 +185,8 @@ async function start() {
 async function stop() {
   const r = await send({ type: "OUTLAWS_STOP" });
   await refresh();
-  setStatus(r.ok ? "Stopped." : r.error);
+  const n = state.checksDone;
+  setStatus(r.ok ? `Stopped — ${n} ${n === 1 ? "check" : "checks"} done.` : r.error);
 }
 
 async function toggle(on) {

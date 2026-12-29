@@ -19,7 +19,21 @@ Styled in the OUTLAWS black-and-gold branding.
 3. Click **Load unpacked** and select this folder (the one that contains `manifest.json`).
 4. The gold **$** icon appears in your toolbar. Pin it if you like.
 
-**Updating from an earlier version:** open the extensions page and press the **reload** arrow on the OUTLAWS card.
+## Update
+
+1. Double-click **`update.bat`**. It gets the latest code from GitHub (`git pull`).
+2. Open the extensions page and press the **reload** arrow on the OUTLAWS card.
+
+`update.bat` needs [Git](https://git-scm.com) and a folder made with `git clone`; it doesn't work in a folder unpacked from a ZIP download.
+
+## Run it on another PC or a Windows RDP server
+
+1. On that machine, install [Git](https://git-scm.com) and Chrome or Edge.
+2. Open Command Prompt in the place where you want the folder, and run:
+   `git clone https://github.com/drzed19999-alt/Auto-Clicker-MS.git`
+3. Follow **Install** above and choose the new `Auto-Clicker-MS` folder.
+
+On RDP, leave the browser open and close the RDP window to **disconnect**. Don't **sign out**: that closes the browser and stops the schedule.
 
 ## Use
 
@@ -51,3 +65,4 @@ The folder list is editable — add or remove items, and the numbers show the cl
 | `content.js` | Finds and clicks the folders inside Outlook |
 | `popup.html/.css/.js` | The black-and-gold control panel |
 | `icons/` | Toolbar icons |
+| `update.bat` | Gets the latest code from GitHub |
